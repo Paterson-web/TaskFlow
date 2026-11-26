@@ -1,0 +1,24 @@
+# Dépendances & builds
+node_modules/
+dist/
+coverage/
+
+# Environnement & secrets (ne jamais versionner)
+.env
+.env.*
+!.env.example
+
+# Sauvegardes et état de déploiement
+backups/
+*.dump
+.deployed_tag
+.previous_tag
+
+# Journaux et système
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+
+# Export HTML source de conception (document local hors dépôt)
+TaskFlow CI_CD*
