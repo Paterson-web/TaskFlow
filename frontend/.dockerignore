@@ -1,0 +1,7 @@
+node_modules
+dist
+coverage
+npm-debug.log*
+tests
+eslint.config.js
+vitest.config.js

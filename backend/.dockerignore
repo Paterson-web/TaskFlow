@@ -1,0 +1,8 @@
+node_modules
+coverage
+npm-debug.log*
+.env
+.env.*
+tests
+eslint.config.js
+jest.config.js
