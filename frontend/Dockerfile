@@ -8,8 +8,9 @@ RUN npm run build
 
 FROM nginxinc/nginx-unprivileged:stable-alpine AS runtime
 # Corrige les vulnérabilités OS détectées par Trivy (nginx/libxml2/musl/zlib/busybox...)
+# --available force la mise à jour même si la version de dépôt change de contrainte.
 USER root
-RUN apk update && apk upgrade --no-cache
+RUN apk update && apk upgrade --no-cache --available
 USER 101
 LABEL org.opencontainers.image.source="https://github.com/Paterson-web/TaskFlow"
 COPY nginx.conf /etc/nginx/conf.d/default.conf
