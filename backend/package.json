@@ -19,7 +19,7 @@
     "cookie-parser": "^1.4.7",
     "express": "^5.1.0",
     "helmet": "^8.1.0",
-    "node-pg-migrate": "^8.0.3",
+    "node-pg-migrate": "^9.0.1",
     "pg": "^8.16.0",
     "pino": "^9.6.0",
     "zod": "^4.6.7"
