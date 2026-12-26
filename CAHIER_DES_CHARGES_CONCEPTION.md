@@ -160,7 +160,7 @@ Si la base est injoignable : statut HTTP `503` et `{ "status": "degraded", "db":
 | ID | Domaine | Exigence | Vérification |
 | --- | --- | --- | --- |
 | **ENF-01** | Reproductibilité | `docker compose up --build` démarre toute la pile (frontend, backend, migrations, base) sur toute machine disposant de Docker, **sans configuration préalable** : le fichier Compose de développement fournit des valeurs par défaut non sensibles. | Job CI `compose-smoke` + essai sur machine vierge |
-| **ENF-02** | Images | Dockerfiles multi-stage : ni outils de build ni dépendances de développement dans l’image finale. Tailles cibles : backend < 200 Mo, frontend < 60 Mo. | Contrôle de taille en CI |
+| **ENF-02** | Images | Dockerfiles multi-stage : ni outils de build ni dépendances de développement dans l’image finale. Tailles maximales, mesurées par `docker image inspect` : backend 300 Mo (l’image officielle `node:24-alpine` en occupe déjà environ 240), frontend 60 Mo. | Contrôle de taille en CI |
 | **ENF-03** | Moindre privilège | Aucun processus Node.js ou Nginx en `root`. Conteneurs applicatifs : système de fichiers en lecture seule, `cap_drop: [ALL]`, `no-new-privileges`. (PostgreSQL : l’image officielle abandonne les privilèges root au démarrage.) | Contrôle `id -u` dans `compose-smoke` + revue du Compose |
 | **ENF-04** | Tests | Logique métier : tests unitaires sans base. Chaque route : test d’intégration contre PostgreSQL réel, **y compris la matrice des droits** (401 / 403 / 404). **Couverture minimale : 80 % backend, 70 % frontend**, bloquante en CI. | Seuils dans la configuration Jest / Vitest |
 | **ENF-05** | Arrêt gracieux | Interception de `SIGTERM` / `SIGINT` : arrêt de l’écoute HTTP, attente des requêtes en cours, fermeture du pool PostgreSQL, sortie forcée après 10 s. Processus lancé directement par `node` (pas `npm start`), `init: true` et `stop_grace_period: 15s`. | Test d’intégration + essai manuel |
@@ -736,7 +736,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { component: backend, max_bytes: 209715200 }
+          - { component: backend, max_bytes: 314572800 }
           - { component: frontend, max_bytes: 62914560 }
     steps:
       - uses: actions/checkout@<SHA> # v4

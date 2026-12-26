@@ -6,14 +6,19 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM nginxinc/nginx-unprivileged:stable-alpine AS runtime
-# Corrige les vulnérabilités OS détectées par Trivy (nginx/libxml2/musl/zlib/busybox...).
-# On met à jour tout le système puis on force la montée de version de nginx,
-# car les CVE Trivy signalées sur le frontend concernent le paquet nginx.
+FROM nginxinc/nginx-unprivileged:stable-alpine-slim AS runtime
+# Variante slim : sans les modules dynamiques, inutilisés par nginx.conf.
+# L'image de base fige nginx à une version exacte dans /etc/apk/world :
+# sans retirer cet épinglage, « apk upgrade » ne corrige jamais les CVE de nginx.
+# APK_REFRESH change chaque semaine en CI pour ne pas réutiliser une couche périmée.
+ARG APK_REFRESH=local
 USER root
-RUN apk update \
+RUN echo "apk refresh: ${APK_REFRESH}" \
+    && sed -i -E 's/^nginx=.*/nginx/' /etc/apk/world \
     && apk upgrade --no-cache --available \
-    && apk add --no-cache --upgrade nginx
+    && rm -f /etc/nginx/nginx.conf.apk-new \
+    && mkdir -p /var/lib/nginx/logs \
+    && chown -R 101:101 /var/log/nginx /var/lib/nginx
 USER 101
 LABEL org.opencontainers.image.source="https://github.com/Paterson-web/TaskFlow"
 COPY nginx.conf /etc/nginx/conf.d/default.conf

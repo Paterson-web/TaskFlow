@@ -44,7 +44,7 @@ jobs:
           cache-dependency-path: backend/package-lock.json
       - run: npm ci
       - run: npm run lint
-      - run: npx --yes @redocly/cli lint ../docs/openapi.yaml
+      - run: npx --yes @redocly/cli@2.99.0 lint ../docs/openapi.yaml
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run test:unit
       - run: npm run migrate:up
@@ -84,16 +84,20 @@ jobs:
           - component: backend
             max_bytes: 314572800
           - component: frontend
-            max_bytes: 104857600
+            max_bytes: 62914560
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Nom d'image en minuscules (exigé par GHCR)
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}/${{ matrix.component }}" >> "$GITHUB_ENV"
+      - name: Semaine courante (renouvelle les correctifs Alpine malgré le cache)
+        run: echo "APK_REFRESH=$(date -u +%G-W%V)" >> "$GITHUB_ENV"
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build local (pour analyse)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.component }}
+          pull: true
+          build-args: APK_REFRESH=${{ env.APK_REFRESH }}
           load: true
           tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
           cache-from: type=gha,scope=${{ matrix.component }}
@@ -119,6 +123,8 @@ jobs:
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: ${{ matrix.component }}
+          pull: true
+          build-args: APK_REFRESH=${{ env.APK_REFRESH }}
           push: true
           tags: ${{ env.IMAGE }}:sha-${{ github.sha }}
           provenance: true
