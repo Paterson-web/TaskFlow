@@ -1,0 +1,98 @@
+name: taskflow
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-taskflow}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-taskflow_local_pwd}
+      POSTGRES_DB: ${POSTGRES_DB:-taskflow_db}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+
+  migrate:
+    build:
+      context: ./backend
+    command: ['node', 'node_modules/node-pg-migrate/bin/node-pg-migrate.js', 'up', '-m', 'migrations']
+    <<: *hardening
+    restart: 'no'
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-taskflow}:${POSTGRES_PASSWORD:-taskflow_local_pwd}@postgres:5432/${POSTGRES_DB:-taskflow_db}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+
+  backend:
+    build:
+      context: ./backend
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    environment:
+      NODE_ENV: ${NODE_ENV:-development}
+      PORT: '3000'
+      DATABASE_URL: postgresql://${POSTGRES_USER:-taskflow}:${POSTGRES_PASSWORD:-taskflow_local_pwd}@postgres:5432/${POSTGRES_DB:-taskflow_db}
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-change-me-32-chars-min}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-debug}
+      APP_VERSION: ${IMAGE_TAG:-local}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1:3000/api/health']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+    ports:
+      - '${HTTP_PORT:-8080}:8080'
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - edge
+      - internal
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1:8080/']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+networks:
+  edge: {}
+  internal:
+    internal: true
+
+volumes:
+  pg_data: {}

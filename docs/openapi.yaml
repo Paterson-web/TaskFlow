@@ -1,0 +1,116 @@
+openapi: 3.1.0
+info:
+  title: TaskFlow API
+  version: 1.0.0
+  description: Contrat d'API REST JSON pour TaskFlow CI/CD (Jalon 1 — sonde de santé).
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+servers:
+  - url: /api
+    description: Reverse proxy Nginx relatif
+tags:
+  - name: Health
+    description: Supervision et disponibilité du service
+security:
+  - cookieAuth: []
+paths:
+  /health:
+    get:
+      tags:
+        - Health
+      operationId: getHealth
+      summary: État du service et connectivité PostgreSQL
+      description: Exécute SELECT 1 sur PostgreSQL et renvoie la version déployée.
+      security: []
+      responses:
+        '200':
+          description: Service et base de données opérationnels
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '400':
+          description: Requête invalide
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Base de données injoignable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: taskflow_session
+  schemas:
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - db
+        - version
+        - uptime
+      properties:
+        status:
+          type: string
+          enum:
+            - ok
+            - degraded
+        db:
+          type: string
+          enum:
+            - up
+            - down
+        version:
+          type: string
+          example: sha-3f2a9c1e
+        uptime:
+          type: integer
+          minimum: 0
+          example: 1234
+    ErrorDetail:
+      type: object
+      required:
+        - field
+        - issue
+      properties:
+        field:
+          type: string
+        issue:
+          type: string
+    ErrorPayload:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          enum:
+            - VALIDATION_ERROR
+            - UNAUTHENTICATED
+            - FORBIDDEN
+            - NOT_FOUND
+            - CONFLICT
+            - RATE_LIMITED
+            - INTERNAL_ERROR
+            - UNAVAILABLE
+        message:
+          type: string
+        details:
+          type: array
+          items:
+            $ref: '#/components/schemas/ErrorDetail'
+    ErrorResponse:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorPayload'
