@@ -8,12 +8,7 @@ const envSchema = z.object({
   COOKIE_SECURE: z
     .enum(['true', 'false'])
     .optional()
-    .transform((val, ctx) => {
-      if (val === undefined) {
-        return ctx;
-      }
-      return val === 'true';
-    }),
+    .transform((val) => (val === undefined ? undefined : val === 'true')),
   LOG_LEVEL: z
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),
@@ -32,8 +27,7 @@ function loadConfig(rawEnv = process.env) {
   }
 
   const data = parsed.data;
-  const cookieSecure =
-    typeof data.COOKIE_SECURE === 'boolean' ? data.COOKIE_SECURE : data.NODE_ENV === 'production';
+  const cookieSecure = data.COOKIE_SECURE ?? (data.NODE_ENV === 'production');
 
   return Object.freeze({
     nodeEnv: data.NODE_ENV,
