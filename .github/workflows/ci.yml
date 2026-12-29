@@ -137,6 +137,17 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Contrôler les scripts et le Compose de production
+        env:
+          POSTGRES_USER: ci
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: ci
+          JWT_SECRET: ci
+          IMAGE_REPO: ghcr.io/ci/ci
+          IMAGE_TAG: ci
+        run: |
+          shellcheck deploy/*.sh
+          docker compose -f docker-compose.prod.yml --profile tls config --quiet
       - run: docker compose up -d --build
       - run: bash deploy/smoke.sh http://127.0.0.1:8080
       - name: Vérifier l'exécution sans root
