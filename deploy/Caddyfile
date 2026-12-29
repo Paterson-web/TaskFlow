@@ -1,0 +1,5 @@
+# Terminaison HTTPS (profil Compose « tls »). Certificat obtenu et renouvelé automatiquement.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy frontend:8080
+}

@@ -11,6 +11,7 @@ coverage/
 # Sauvegardes et état de déploiement
 backups/
 *.dump
+.deploy.lock
 .deployed_tag
 .previous_tag
 

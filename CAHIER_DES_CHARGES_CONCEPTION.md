@@ -398,36 +398,43 @@ EXPOSE 8080
 
 ```
 server {
-  listen 8080;
-  server_name _;
-  server_tokens off;
-  root /usr/share/nginx/html;
-  index index.html;
-  gzip on;
+    listen 8080;
+    server_name _;
+    server_tokens off;
+    root /usr/share/nginx/html;
+    index index.html;
 
-  add_header X-Content-Type-Options nosniff always;
-  add_header X-Frame-Options DENY always;
-  add_header Referrer-Policy no-referrer always;
-  add_header Content-Security-Policy "default-src 'self'; frame-ancestors 'none'" always;
+    gzip on;
 
-  location /api/ {
-    proxy_pass http://backend:3000;
-    proxy_set_header Host $host;
-    proxy_set_header X-Request-Id $request_id;
-    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
-    proxy_read_timeout 30s;
-  }
+    add_header X-Content-Type-Options nosniff always;
+    add_header X-Frame-Options DENY always;
+    add_header Referrer-Policy no-referrer always;
+    add_header Content-Security-Policy "default-src 'self'; frame-ancestors 'none'" always;
 
-  location / {
-    try_files $uri /index.html;
-  }
+    location /api/ {
+        # Adresse résolue à l'exécution (DNS interne de Docker) : sans cela, nginx garde
+        # l'ancienne IP et répond 502 si le backend redémarre avec une autre adresse.
+        resolver 127.0.0.11 valid=5s ipv6=off;
+        set $backend_url http://backend:3000;
+        proxy_pass $backend_url;
+        proxy_set_header Host $host;
+        proxy_set_header X-Request-Id $request_id;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 30s;
+    }
+
+    location / {
+        try_files $uri /index.html;
+    }
 }
 ```
 
 #### `docker-compose.prod.yml`
 
 ```
+# Production : images publiées sur GHCR, pilotées par deploy/deploy.sh.
+# Sur le serveur, ce fichier et ceux de deploy/ sont à plat dans /opt/taskflow.
 name: taskflow
 
 x-logging: &logging
@@ -448,8 +455,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:?requis}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?requis}
       POSTGRES_DB: ${POSTGRES_DB:?requis}
-    volumes: [pg_data:/var/lib/postgresql/data]
-    networks: [internal]
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
       interval: 5s
@@ -460,21 +469,25 @@ services:
 
   migrate:
     image: ${IMAGE_REPO:?requis}/backend:${IMAGE_TAG:?requis}
-    command: ['npm', 'run', 'migrate:up']
+    # npm est absent de l'image : node-pg-migrate est lancé directement par node.
+    command: ['node', 'node_modules/node-pg-migrate/bin/node-pg-migrate.js', 'up', '-m', 'migrations']
     <<: *hardening
     restart: 'no'
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
     depends_on:
-      postgres: { condition: service_healthy }
-    networks: [internal]
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
     logging: *logging
 
   backend:
     image: ${IMAGE_REPO:?requis}/backend:${IMAGE_TAG:?requis}
     <<: *hardening
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs:
+      - /tmp
     init: true
     restart: unless-stopped
     stop_grace_period: 15s
@@ -487,31 +500,62 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       APP_VERSION: ${IMAGE_TAG}
     depends_on:
-      migrate: { condition: service_completed_successfully }
-    networks: [internal]
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
     healthcheck:
       test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1:3000/api/health']
       interval: 10s
       timeout: 3s
       retries: 5
       start_period: 15s
+      start_interval: 1s
     logging: *logging
 
   frontend:
     image: ${IMAGE_REPO:?requis}/frontend:${IMAGE_TAG:?requis}
     <<: *hardening
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs:
+      - /tmp
     restart: unless-stopped
-    ports: ['${HTTP_PORT:-8080}:8080']
+    ports:
+      # Docker contourne ufw : avec TLS, HTTP_BIND=127.0.0.1 réserve ce port à la machine.
+      - '${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-8080}:8080'
     depends_on:
-      backend: { condition: service_healthy }
-    networks: [edge, internal]
+      backend:
+        condition: service_healthy
+    networks:
+      - edge
+      - internal
     healthcheck:
       test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1:8080/']
       interval: 10s
       timeout: 3s
       retries: 5
+      start_period: 15s
+      start_interval: 1s
+    logging: *logging
+
+  # Option HTTPS : COMPOSE_PROFILES=tls et DOMAIN dans le .env du serveur.
+  caddy:
+    image: caddy:2-alpine
+    profiles: [tls]
+    <<: *hardening
+    cap_add: [NET_BIND_SERVICE]
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edge
     logging: *logging
 
 networks:
@@ -521,6 +565,8 @@ networks:
 
 volumes:
   pg_data: {}
+  caddy_data: {}
+  caddy_config: {}
 ```
 
 **Points d’attention :**
@@ -821,6 +867,7 @@ jobs:
 
 ```
 name: CD
+
 on:
   workflow_run:
     workflows: [CI]
@@ -846,25 +893,33 @@ jobs:
       DEPLOY_DIR: /opt/taskflow
       SSH_TARGET: ${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}
     steps:
-      - uses: actions/checkout@<SHA> # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
       - name: Préparer SSH
         env:
           SSH_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
           KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
         run: |
           install -m 700 -d ~/.ssh
+          umask 077
           printf '%s\n' "$SSH_KEY" > ~/.ssh/id_ed25519
           printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+          printf '%s\n' 'Host *' '  BatchMode yes' '  StrictHostKeyChecking yes' \
+            '  ConnectTimeout 15' '  ServerAliveInterval 15' > ~/.ssh/config
       - name: Transférer les fichiers de déploiement
-        run: scp docker-compose.prod.yml deploy/deploy.sh deploy/smoke.sh deploy/backup.sh "$SSH_TARGET:$DEPLOY_DIR/"
+        run: >-
+          scp docker-compose.prod.yml deploy/deploy.sh deploy/smoke.sh deploy/backup.sh deploy/Caddyfile
+          "$SSH_TARGET:$DEPLOY_DIR/"
       - name: Déployer (sauvegarde, migration, smoke test, rollback)
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_ACTOR: ${{ github.actor }}
-        run: printf '%s' "$GHCR_TOKEN" | ssh "$SSH_TARGET" "cd $DEPLOY_DIR && bash deploy.sh $IMAGE_TAG $GH_ACTOR"
+        run: |
+          # shellcheck disable=SC2029  # développement voulu côté runner
+          printf '%s\n' "$GHCR_TOKEN" |
+            ssh "$SSH_TARGET" "bash '$DEPLOY_DIR/deploy.sh' '$IMAGE_TAG' '$GH_ACTOR'"
 ```
 
 **Comportement :**
@@ -877,70 +932,121 @@ jobs:
 
 **Déroulé de `deploy.sh` (exécuté sur le serveur) :**
 
-1. Connexion à GHCR avec le jeton éphémère reçu sur l’entrée standard.
 1. Lecture de la version en service (`.deployed_tag`) : `PREVIOUS_TAG`. Elle est vide au tout premier déploiement.
+1. Connexion à GHCR avec le jeton éphémère reçu sur l’entrée standard, puis téléchargement des images.
 1. **Sauvegarde** de la base (`backup.sh`) si un déploiement existe déjà. Sans sauvegarde réussie, le déploiement s’arrête.
-1. `pull` des nouvelles images, puis `up -d` : Compose enchaîne `migrate` → `backend` → `frontend`.
-1. **Smoke test** (12 essais espacés de 5 s, soit 60 s) : `/api/health` renvoie `status: ok`**et** la version attendue ; `/` répond `200` ; `/api/auth/me` répond `401` (prouve que la couche d’authentification et la base répondent).
-1. **Succès :** mise à jour de `.previous_tag` et `.deployed_tag`.
-1. **Échec :** les 50 dernières lignes de logs du backend sont affichées, puis les services applicatifs repartent sur `PREVIOUS_TAG` (`--no-deps` : la base et les migrations ne sont pas touchées), un second smoke test valide le retour arrière, et le script sort en erreur pour alerter.
+1. **Migration**, pendant que l’ancienne version continue de servir. En cas d’échec, le déploiement s’arrête sans interruption de service.
+1. **Bascule** du backend, puis du frontend, en attendant que chacun soit sain.
+1. **Smoke test** (12 essais espacés de 5 s) : `/api/health` renvoie `status: ok` **et** la version attendue ; `/` répond `200` ; à partir du Jalon 3, `/api/auth/me` répond `401`.
+1. **Succès :** mise à jour de `.previous_tag` et `.deployed_tag`, puis suppression des images plus anciennes.
+1. **Échec :** les 50 dernières lignes de logs du backend sont affichées, puis les services applicatifs repartent sur `PREVIOUS_TAG` (la base n’est pas touchée), un second smoke test valide le retour arrière, et le script sort en erreur pour alerter.
 
-Si la migration échoue, `backend` et `frontend` ne sont **pas** recréés (leur dépendance n’est pas satisfaite) : l’ancienne version continue de servir pendant que le smoke test échoue. Grâce à la règle *expand / contract* (2.3), le retour sur l’image précédente reste compatible avec un schéma déjà migré.
+La migration est lancée séparément, et non par un `docker compose up -d` global : Compose remplace les anciens conteneurs **avant** d’attendre `migrate`, si bien qu’une migration en échec couperait le service. Grâce à la règle *expand / contract* (2.3), le retour sur l’image précédente reste compatible avec un schéma déjà migré.
 
 **`deploy/deploy.sh`**
 
 ```
 #!/usr/bin/env bash
-# Usage : printf '%s' "$GHCR_TOKEN" | bash deploy.sh <IMAGE_TAG> <GHCR_USER>
+# Déploie une version, la vérifie et revient à la précédente en cas d'échec.
+#
+# Pipeline : printf '%s\n' "$GHCR_TOKEN" | bash deploy.sh <IMAGE_TAG> <GHCR_USER>
+# Manuel   : bash deploy.sh <IMAGE_TAG>   (images déjà présentes sur le serveur)
 set -euo pipefail
 
-NEW_TAG="$1"
-GHCR_USER="$2"
+NEW_TAG="${1:?Usage : bash deploy.sh <IMAGE_TAG> [GHCR_USER]}"
+GHCR_USER="${2:-}"
 cd "$(dirname "$0")"
 
-set -a; . ./.env; set +a            # IMAGE_REPO, HTTP_PORT, POSTGRES_*, ...
-COMPOSE='docker compose -f docker-compose.prod.yml'
+exec 9> .deploy.lock
+flock -n 9 || { echo "Un autre déploiement est en cours" >&2; exit 1; }
+
+[ -f .env ] || { echo "Fichier .env absent de $PWD" >&2; exit 1; }
+set -a
+# shellcheck source=/dev/null
+. ./.env
+set +a
+: "${IMAGE_REPO:?requis dans .env}"
+
+case "${JWT_SECRET:-}${POSTGRES_PASSWORD:-}" in
+  *dev-only*|*taskflow_local_pwd*)
+    echo "Le .env contient encore des secrets d'exemple : générez-les (docs/runbook.md)" >&2
+    exit 1 ;;
+esac
+
 BASE="http://127.0.0.1:${HTTP_PORT:-8080}"
 
-read -r GHCR_TOKEN
-printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
-trap 'docker logout ghcr.io > /dev/null 2>&1 || true' EXIT
+compose() { docker compose -f docker-compose.prod.yml "$@" < /dev/null; }
+
+# Remplace les services applicatifs par ceux de la version $1, sans toucher à la base.
+# Le backend passe en premier : la nouvelle interface ne parle jamais à une ancienne API.
+switch_to() {
+  export IMAGE_TAG="$1"
+  compose up -d --no-deps --wait --wait-timeout 90 backend || return 1
+  compose up -d --no-deps --wait --wait-timeout 60 frontend || return 1
+  if [[ ",${COMPOSE_PROFILES:-}," == *,tls,* ]]; then
+    compose up -d --no-deps --force-recreate caddy || return 1
+  fi
+}
 
 PREVIOUS_TAG="$(cat .deployed_tag 2>/dev/null || true)"
-echo "Déploiement de $NEW_TAG (version précédente : ${PREVIOUS_TAG:-aucune})"
+echo "Déploiement de $NEW_TAG (version en service : ${PREVIOUS_TAG:-aucune})"
+export IMAGE_TAG="$NEW_TAG"
 
-# 1. Sauvegarde, uniquement s'il existe déjà un déploiement
+# 1. Images. Les tags sha-<commit> sont immuables : inutile de retélécharger une image présente.
+if [ -n "$GHCR_USER" ]; then
+  read -r GHCR_TOKEN || true
+  [ -n "$GHCR_TOKEN" ] || { echo "Jeton GHCR absent de l'entrée standard" >&2; exit 1; }
+  trap 'docker logout ghcr.io > /dev/null 2>&1 || true' EXIT
+  printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+  unset GHCR_TOKEN
+fi
+for component in backend frontend; do
+  image="$IMAGE_REPO/$component:$NEW_TAG"
+  docker image inspect "$image" > /dev/null 2>&1 || docker pull -q "$image"
+done
+
+# 2. Sauvegarde, s'il existe déjà un déploiement. Un échec arrête tout ici.
 if [ -n "$PREVIOUS_TAG" ]; then
   bash backup.sh "$PREVIOUS_TAG"
 fi
 
-# 2. Mise à jour : migrate -> backend -> frontend
-export IMAGE_TAG="$NEW_TAG"
-$COMPOSE pull
-$COMPOSE up -d --remove-orphans || echo "docker compose up a échoué" >&2
+# 3. Migration, pendant que la version précédente continue de servir.
+compose up -d --wait --wait-timeout 60 postgres
+if ! compose run --rm -T --no-deps migrate; then
+  echo "Migration en échec : déploiement abandonné, ${PREVIOUS_TAG:-aucune version} reste en service" >&2
+  exit 1
+fi
 
-# 3. Vérification
-if bash smoke.sh "$BASE" "$NEW_TAG"; then
-  if [ -n "$PREVIOUS_TAG" ]; then echo "$PREVIOUS_TAG" > .previous_tag; fi
+# 4. Bascule et vérification
+if switch_to "$NEW_TAG" && bash smoke.sh "$BASE" "$NEW_TAG"; then
+  if [ -n "$PREVIOUS_TAG" ] && [ "$PREVIOUS_TAG" != "$NEW_TAG" ]; then
+    echo "$PREVIOUS_TAG" > .previous_tag
+  fi
   echo "$NEW_TAG" > .deployed_tag
-  docker image prune -f > /dev/null
-  echo "Déploiement réussi"
+
+  # Ne conserver que les images en service et précédentes, pour ne pas saturer le disque.
+  KEEP="$(cat .previous_tag 2>/dev/null || true)"
+  for component in backend frontend; do
+    docker image ls --format '{{.Repository}}:{{.Tag}}' "$IMAGE_REPO/$component" | while read -r image; do
+      case "${image##*:}" in
+        "$NEW_TAG"|"$KEEP") ;;
+        *) docker image rm "$image" > /dev/null 2>&1 || true ;;
+      esac
+    done
+  done
+  echo "Déploiement réussi : $NEW_TAG"
   exit 0
 fi
 
-# 4. Échec : retour arrière
-echo "Smoke test en échec : retour arrière" >&2
-$COMPOSE logs --tail=50 backend || true
-if [ -n "$PREVIOUS_TAG" ]; then
-  export IMAGE_TAG="$PREVIOUS_TAG"
-  $COMPOSE up -d --no-deps backend frontend
-  if bash smoke.sh "$BASE" "$PREVIOUS_TAG"; then
-    echo "Rollback réussi : $PREVIOUS_TAG est de nouveau en service"
-  else
-    echo "ROLLBACK EN ÉCHEC : intervention manuelle requise" >&2
-  fi
-else
+# 5. Échec : retour arrière
+echo "Vérification en échec : retour arrière" >&2
+compose logs --no-color --tail=50 backend || true
+if [ -z "$PREVIOUS_TAG" ]; then
   echo "Premier déploiement : aucune version antérieure vers laquelle revenir" >&2
+elif switch_to "$PREVIOUS_TAG" && bash smoke.sh "$BASE" "$PREVIOUS_TAG"; then
+  echo "Rollback réussi : $PREVIOUS_TAG est de nouveau en service"
+else
+  echo "ROLLBACK EN ÉCHEC : intervention manuelle requise" >&2
 fi
 exit 1
 ```
@@ -985,6 +1091,7 @@ exit 1
 
 ```
 #!/usr/bin/env bash
+# Sauvegarde la base de production et conserve les 7 sauvegardes les plus récentes.
 # Usage : bash backup.sh [étiquette]
 set -euo pipefail
 umask 077
@@ -993,15 +1100,21 @@ cd "$(dirname "$0")"
 export IMAGE_TAG="${IMAGE_TAG:-backup}"   # requis par l'interpolation du fichier Compose
 mkdir -p backups
 FILE="backups/taskflow_$(date +%Y%m%d_%H%M%S)_${1:-manuelle}.dump"
+PARTIAL="$FILE.partial"
+trap 'rm -f "$PARTIAL"' EXIT
 
-docker compose -f docker-compose.prod.yml exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$FILE"
+in_postgres() { docker compose -f docker-compose.prod.yml exec -T postgres "$@"; }
 
-if [ ! -s "$FILE" ]; then
-  echo "Sauvegarde vide : abandon" >&2
-  rm -f "$FILE"
+# Écriture sous un nom temporaire : un dump interrompu ne remplace jamais une bonne sauvegarde.
+# shellcheck disable=SC2016  # variables développées dans le conteneur
+in_postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' < /dev/null > "$PARTIAL"
+in_postgres pg_restore --list < "$PARTIAL" > /dev/null || {
+  echo "Sauvegarde illisible : abandon" >&2
   exit 1
-fi
+}
+mv "$PARTIAL" "$FILE"
 
+# shellcheck disable=SC2012  # noms générés par ce script, sans caractère spécial
 ls -1t backups/*.dump | tail -n +8 | xargs -r rm --
 echo "Sauvegarde créée : $FILE"
 ```
@@ -1044,8 +1157,8 @@ echo "Sauvegarde créée : $FILE"
 cd /opt/taskflow
 export IMAGE_TAG="$(cat .deployed_tag)"
 docker compose -f docker-compose.prod.yml stop frontend backend
-docker compose -f docker-compose.prod.yml exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner' < backups/<fichier>.dump
-docker compose -f docker-compose.prod.yml start backend frontend
+docker compose -f docker-compose.prod.yml exec -T postgres sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --no-owner --exit-on-error --single-transaction' < backups/<fichier>.dump
+docker compose -f docker-compose.prod.yml up -d --no-deps --wait backend frontend
 ```
 
 Au Jalon 2, la restauration est d’abord **testée sur une base vierge** (`createdb taskflow_restore_test`) pour ne jamais risquer la base de production, puis le nombre de lignes de chaque table est comparé.

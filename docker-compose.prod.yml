@@ -1,0 +1,134 @@
+# Production : images publiées sur GHCR, pilotées par deploy/deploy.sh.
+# Sur le serveur, ce fichier et ceux de deploy/ sont à plat dans /opt/taskflow.
+name: taskflow
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: ['no-new-privileges:true']
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?requis}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?requis}
+      POSTGRES_DB: ${POSTGRES_DB:?requis}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - internal
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 10s
+    logging: *logging
+
+  migrate:
+    image: ${IMAGE_REPO:?requis}/backend:${IMAGE_TAG:?requis}
+    # npm est absent de l'image : node-pg-migrate est lancé directement par node.
+    command: ['node', 'node_modules/node-pg-migrate/bin/node-pg-migrate.js', 'up', '-m', 'migrations']
+    <<: *hardening
+    restart: 'no'
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    logging: *logging
+
+  backend:
+    image: ${IMAGE_REPO:?requis}/backend:${IMAGE_TAG:?requis}
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 15s
+    environment:
+      NODE_ENV: production
+      PORT: '3000'
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB}
+      JWT_SECRET: ${JWT_SECRET:?requis}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      APP_VERSION: ${IMAGE_TAG}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    networks:
+      - internal
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1:3000/api/health']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+      start_interval: 1s
+    logging: *logging
+
+  frontend:
+    image: ${IMAGE_REPO:?requis}/frontend:${IMAGE_TAG:?requis}
+    <<: *hardening
+    read_only: true
+    tmpfs:
+      - /tmp
+    restart: unless-stopped
+    ports:
+      # Docker contourne ufw : avec TLS, HTTP_BIND=127.0.0.1 réserve ce port à la machine.
+      - '${HTTP_BIND:-0.0.0.0}:${HTTP_PORT:-8080}:8080'
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - edge
+      - internal
+    healthcheck:
+      test: ['CMD', 'wget', '-q', '--spider', 'http://127.0.0.1:8080/']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+      start_interval: 1s
+    logging: *logging
+
+  # Option HTTPS : COMPOSE_PROFILES=tls et DOMAIN dans le .env du serveur.
+  caddy:
+    image: caddy:2-alpine
+    profiles: [tls]
+    <<: *hardening
+    cap_add: [NET_BIND_SERVICE]
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - '80:80'
+      - '443:443'
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - edge
+    logging: *logging
+
+networks:
+  edge: {}
+  internal:
+    internal: true
+
+volumes:
+  pg_data: {}
+  caddy_data: {}
+  caddy_config: {}
