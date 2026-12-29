@@ -11,7 +11,7 @@ Application web collaborative de gestion de tâches, conteneurisée et déployé
   - Frontend : **React 19** + Vite + `nginxinc/nginx-unprivileged` (port interne `8080`)
   - Base de données : **PostgreSQL 16** (Alpine, supporté jusqu'en novembre 2028) + `node-pg-migrate`
 - **Cible de déploiement** : VPS Linux (Ubuntu LTS) accessible en SSH (`Environment: production` GitHub).
-- **Exposition réseau (démonstration)** : HTTP sur le port `8080` (`COOKIE_SECURE=false`, risque documenté en l'absence de nom de domaine ; option HTTPS via Caddy prévue au Jalon 2).
+- **Exposition réseau (démonstration)** : HTTP sur le port `8080` (`COOKIE_SECURE=false`, risque documenté en l'absence de nom de domaine ; option HTTPS via Caddy décrite dans le [runbook](./docs/runbook.md)).
 
 ## Démarrage rapide (développement local)
 
@@ -41,6 +41,10 @@ docker stop taskflow-test-db
 # Frontend : lint, tests avec couverture (seuil 70 %) et build
 cd ../frontend && npm ci && npm run lint && npm run test:coverage && npm run build
 ```
+
+## Déploiement
+
+Chaque fusion sur `main` est déployée automatiquement sur le VPS une fois la CI verte, avec sauvegarde, smoke test et retour arrière automatique. Préparation du serveur, restauration et dépannage : [docs/runbook.md](./docs/runbook.md).
 
 ## Feuille de route par jalons
 
