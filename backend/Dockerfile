@@ -1,10 +1,10 @@
 # syntax=docker/dockerfile:1
-FROM node:24-alpine AS deps
+FROM node:26-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-FROM node:24-alpine AS runtime
+FROM node:26-alpine AS runtime
 LABEL org.opencontainers.image.source="https://github.com/Paterson-web/TaskFlow"
 ENV NODE_ENV=production
 WORKDIR /app
